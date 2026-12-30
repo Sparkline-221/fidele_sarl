@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import {
   User,
   Mail,
@@ -13,33 +13,108 @@ import {
   X,
   Send,
   CheckCircle2,
+  AlertCircle,
+  AlertTriangle,
+  Loader2,
   Calendar,
   Layers,
   HelpCircle,
 } from "lucide-react";
 import { Button } from "@/components/atoms/Button";
 import { ContactMode } from "@/components/sections/ContactSection";
+import {
+  ALLOWED_CV_EXTENSIONS,
+  CAREER_AVAILABILITY_OPTIONS,
+  CAREER_POSITION_OPTIONS,
+  CONTACT_LIMITS,
+  GENERAL_SUBJECT_OPTIONS,
+  PARTNERSHIP_SECTOR_OPTIONS,
+  PARTNERSHIP_TYPE_OPTIONS,
+  type ContactApiResponse,
+} from "@/lib/contact/types";
 
 interface ContactFormProps {
   mode: ContactMode;
 }
 
-export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
-  const [formSuccess, setFormSuccess] = useState<{
-    title: string;
-    description: string;
-    targetEmail: string;
-  } | null>(null);
+interface FormFeedback {
+  type: "success" | "warning" | "error";
+  title: string;
+  description: string;
+  referenceId?: string;
+}
 
+const VALID_CV_EXT_SET = new Set<string>(ALLOWED_CV_EXTENSIONS);
+
+function getClientFileExtension(filename: string): string {
+  const dotIndex = filename.lastIndexOf(".");
+  if (dotIndex <= 0) return "";
+  return filename.slice(dotIndex).toLowerCase();
+}
+
+export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
+  const [feedback, setFeedback] = useState<FormFeedback | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isSubmittingRef = useRef(false);
+  const formStartedAtRef = useRef<number>(0);
+
+  // Reset transient feedback, errors, and anti-spam timestamp when mode changes or on mount
+  useEffect(() => {
+    setFeedback(null);
+    setFieldErrors({});
+    setSelectedFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+    formStartedAtRef.current = Date.now();
+  }, [mode]);
+
+  const validateSelectedFile = (file: File): string | null => {
+    const ext = getClientFileExtension(file.name);
+    if (!VALID_CV_EXT_SET.has(ext)) {
+      return "Format non autorisé. Veuillez sélectionner un fichier PDF, DOC ou DOCX.";
+    }
+    if (file.size === 0) {
+      return "Le fichier sélectionné est vide.";
+    }
+    if (file.size > CONTACT_LIMITS.MAX_CV_FILE_SIZE_BYTES) {
+      return "Le fichier CV ne doit pas dépasser 10 Mo.";
+    }
+    return null;
+  };
+
+  const applySelectedFile = (file: File) => {
+    const validationError = validateSelectedFile(file);
+    if (validationError) {
+      setFieldErrors((prev) => ({ ...prev, cv: validationError }));
+      setFeedback({
+        type: "error",
+        title: "Fichier CV invalide",
+        description: validationError,
+      });
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+      return;
+    }
+
+    setFieldErrors((prev) => {
+      if (!prev.cv) return prev;
+      const next = { ...prev };
+      delete next.cv;
+      return next;
+    });
+    setSelectedFile(file);
+  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      setSelectedFile(file);
+      applySelectedFile(e.target.files[0]);
     }
   };
 
@@ -57,8 +132,7 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
     e.preventDefault();
     setIsDragging(false);
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      const file = e.dataTransfer.files[0];
-      setSelectedFile(file);
+      applySelectedFile(e.dataTransfer.files[0]);
     }
   };
 
@@ -69,52 +143,176 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
     }
   };
 
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    setIsSubmitting(true);
-    const formData = new FormData(e.currentTarget);
-    const name = (formData.get("name") as string) || "Cher visiteur";
 
-    setTimeout(() => {
-      setIsSubmitting(false);
+    // Prevent concurrent double submissions before React re-renders disabled state
+    if (isSubmittingRef.current) return;
 
-      if (mode === "general") {
-        setFormSuccess({
-          title: "Message transmis avec succès !",
-          description: `Merci ${name}. Votre demande de contact a été enregistrée. Une confirmation visiteur a été préparée et notre équipe a été notifiée pour vous répondre sous 24h ouvrées.`,
-          targetEmail: "Fidele@fidele.sn",
+    const formElement = e.currentTarget;
+    const rawFormData = new FormData(formElement);
+
+    if (mode === "career" && !selectedFile) {
+      setFieldErrors({ cv: "Veuillez joindre votre CV (PDF, DOC ou DOCX)." });
+      setFeedback({
+        type: "error",
+        title: "CV obligatoire manquant",
+        description: "Merci de téléverser votre CV au format PDF, DOC ou DOCX avant d'envoyer votre candidature.",
+      });
+      return;
+    }
+
+    if (mode === "career" && selectedFile) {
+      const fileError = validateSelectedFile(selectedFile);
+      if (fileError) {
+        setFieldErrors({ cv: fileError });
+        setFeedback({
+          type: "error",
+          title: "Fichier CV invalide",
+          description: fileError,
         });
-      } else if (mode === "partnership") {
-        const company = (formData.get("company") as string) || "votre structure";
-        setFormSuccess({
-          title: "Proposition de partenariat reçue !",
-          description: `Merci ${name}. Votre demande de partenariat pour ${company} a été transmise à notre direction des partenariats et alliances stratégiques.`,
-          targetEmail: "Fidele@fidele.sn",
+        return;
+      }
+    }
+
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
+    setFeedback(null);
+    setFieldErrors({});
+
+    try {
+      let response: Response;
+      const startedAtValue = formStartedAtRef.current ? String(formStartedAtRef.current) : "";
+
+      if (mode === "career") {
+        const multipartBody = new FormData();
+        multipartBody.append("mode", mode);
+        multipartBody.append(CONTACT_LIMITS.FORM_STARTED_AT_FIELD_NAME, startedAtValue);
+
+        for (const [key, value] of rawFormData.entries()) {
+          if (typeof value === "string" && key !== "cv") {
+            multipartBody.append(key, value);
+          }
+        }
+
+        if (selectedFile) {
+          multipartBody.append("cv", selectedFile, selectedFile.name);
+        }
+
+        response = await fetch("/api/contact", {
+          method: "POST",
+          body: multipartBody,
         });
       } else {
-        const position = (formData.get("position") as string) || "le poste visé";
-        const fileNotice = selectedFile
-          ? ` avec le CV joint (${selectedFile.name})`
-          : "";
-        setFormSuccess({
-          title: "Candidature enregistrée !",
-          description: `Merci ${name}. Votre dossier pour ${position}${fileNotice} a été transmis au département Recrutement & RH.`,
-          targetEmail: "Fidele@fidele.sn",
+        const jsonPayload: Record<string, string> = {
+          mode,
+          [CONTACT_LIMITS.FORM_STARTED_AT_FIELD_NAME]: startedAtValue,
+        };
+
+        for (const [key, value] of rawFormData.entries()) {
+          if (typeof value === "string") {
+            jsonPayload[key] = value;
+          }
+        }
+
+        response = await fetch("/api/contact", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(jsonPayload),
         });
       }
 
-      e.currentTarget.reset();
-      setSelectedFile(null);
-    }, 800);
+      let data: ContactApiResponse | null = null;
+      try {
+        data = (await response.json()) as ContactApiResponse;
+      } catch {
+        data = null;
+      }
+
+      if (response.ok && data?.ok === true && data.status === "sent") {
+        const successTitle =
+          mode === "general"
+            ? "Message transmis avec succès !"
+            : mode === "partnership"
+              ? "Proposition de partenariat reçue !"
+              : "Candidature enregistrée !";
+
+        setFeedback({
+          type: "success",
+          title: successTitle,
+          description: data.message,
+          referenceId: data.referenceId,
+        });
+
+        formElement.reset();
+        removeFile();
+        formStartedAtRef.current = Date.now();
+        return;
+      }
+
+      if (data?.status === "partial_failure") {
+        setFeedback({
+          type: "warning",
+          title: "Envoi partiellement confirmé",
+          description: data.message,
+          referenceId: data.referenceId,
+        });
+        return;
+      }
+
+      if (data?.fieldErrors) {
+        setFieldErrors(data.fieldErrors);
+      }
+
+      setFeedback({
+        type: "error",
+        title:
+          data?.status === "rate_limited"
+            ? "Trop de tentatives récentes"
+            : data?.status === "validation_error"
+              ? "Veuillez vérifier vos informations"
+              : "Échec de l'envoi",
+        description:
+          data?.message ||
+          "Votre message n'a pas pu être envoyé pour le moment. Vos informations ont été conservées : merci de réessayer.",
+        referenceId: data?.referenceId,
+      });
+    } catch {
+      setFeedback({
+        type: "error",
+        title: "Erreur de connexion",
+        description:
+          "Impossible de joindre le serveur. Vérifiez votre connexion internet et réessayez : vos champs n'ont pas été effacés.",
+      });
+    } finally {
+      isSubmittingRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   return (
     <div className="form-console-wrapper">
-      <form key={mode} className="hybrid-form" onSubmit={handleSubmit}>
+      <form key={mode} className="hybrid-form" onSubmit={handleSubmit} noValidate={false}>
+        {/* Anti-spam honeypot field (neutral name + autofill-ignore flags) */}
+        <input
+          type="text"
+          name={CONTACT_LIMITS.HONEYPOT_FIELD_NAME}
+          defaultValue=""
+          tabIndex={-1}
+          autoComplete="new-password"
+          data-lpignore="true"
+          data-1p-ignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+          aria-hidden="true"
+          className="form-honeypot"
+        />
+
         {/* ============================================================
             FORMULAIRE 1 : CONTACT GÉNÉRAL
             Champs : nom, email, téléphone, objet, message
-            Notification : contact@fidelesarl.com
             ============================================================ */}
         {mode === "general" && (
           <>
@@ -128,6 +326,10 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
                 name="name"
                 placeholder="Votre nom complet *"
                 required
+                minLength={CONTACT_LIMITS.NAME_MIN}
+                maxLength={CONTACT_LIMITS.NAME_MAX}
+                autoComplete="name"
+                aria-invalid={!!fieldErrors.name}
                 className="input-field"
               />
             </div>
@@ -142,6 +344,9 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
                 name="email"
                 placeholder="Adresse e-mail *"
                 required
+                maxLength={CONTACT_LIMITS.EMAIL_MAX}
+                autoComplete="email"
+                aria-invalid={!!fieldErrors.email}
                 className="input-field"
               />
             </div>
@@ -156,6 +361,10 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
                 name="phone"
                 placeholder="Téléphone / WhatsApp *"
                 required
+                minLength={CONTACT_LIMITS.PHONE_MIN}
+                maxLength={CONTACT_LIMITS.PHONE_MAX}
+                autoComplete="tel"
+                aria-invalid={!!fieldErrors.phone}
                 className="input-field"
               />
             </div>
@@ -165,15 +374,21 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
               <div className="input-icon">
                 <HelpCircle size={18} />
               </div>
-              <select name="subject" defaultValue="" required className="input-field select-field">
+              <select
+                name="subject"
+                defaultValue=""
+                required
+                aria-invalid={!!fieldErrors.subject}
+                className="input-field select-field"
+              >
                 <option value="" disabled>
                   Objet de votre demande *
                 </option>
-                <option value="Demande d'information générale">Demande d'information générale</option>
-                <option value="Demande de devis / Chiffrage projet">Demande de devis / Chiffrage projet</option>
-                <option value="Suivi de dossier / Chantier en cours">Suivi de dossier / Chantier en cours</option>
-                <option value="Études d'ingénierie & Conseil">Études d'ingénierie & Conseil</option>
-                <option value="Autre demande">Autre demande</option>
+                {GENERAL_SUBJECT_OPTIONS.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -187,6 +402,9 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
                 rows={4}
                 placeholder="Expliquez-nous en détail votre demande ou votre projet..."
                 required
+                minLength={CONTACT_LIMITS.MESSAGE_MIN}
+                maxLength={CONTACT_LIMITS.MESSAGE_MAX}
+                aria-invalid={!!fieldErrors.message}
                 className="input-field textarea-field"
               ></textarea>
             </div>
@@ -196,7 +414,6 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
         {/* ============================================================
             FORMULAIRE 2 : DEMANDE DE PARTENARIAT
             Champs : nom, entreprise, secteur, email pro, téléphone, type partenariat, détails
-            Notification : partenariat@fidelesarl.com
             ============================================================ */}
         {mode === "partnership" && (
           <>
@@ -210,6 +427,10 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
                 name="name"
                 placeholder="Nom du contact / Responsable *"
                 required
+                minLength={CONTACT_LIMITS.NAME_MIN}
+                maxLength={CONTACT_LIMITS.NAME_MAX}
+                autoComplete="name"
+                aria-invalid={!!fieldErrors.name}
                 className="input-field"
               />
             </div>
@@ -224,6 +445,10 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
                 name="company"
                 placeholder="Nom de l'entreprise / Structure *"
                 required
+                minLength={CONTACT_LIMITS.COMPANY_MIN}
+                maxLength={CONTACT_LIMITS.COMPANY_MAX}
+                autoComplete="organization"
+                aria-invalid={!!fieldErrors.company}
                 className="input-field"
               />
             </div>
@@ -233,20 +458,21 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
               <div className="input-icon">
                 <Layers size={18} />
               </div>
-              <select name="sector" defaultValue="" required className="input-field select-field">
+              <select
+                name="sector"
+                defaultValue=""
+                required
+                aria-invalid={!!fieldErrors.sector}
+                className="input-field select-field"
+              >
                 <option value="" disabled>
-                  Secteur d'activité *
+                  Secteur d&apos;activité *
                 </option>
-                <option value="BTP & Construction générale">BTP & Construction générale</option>
-                <option value="Terrassement & Plateformes">Terrassement & Plateformes</option>
-                <option value="Pavage & Voiries urbaines">Pavage & Voiries urbaines</option>
-                <option value="Travaux de finition & Second œuvre">Travaux de finition & Second œuvre</option>
-                <option value="Pistes rurales & Désenclavement">Pistes rurales & Désenclavement</option>
-                <option value="Aménagement urbain & Espaces publics">Aménagement urbain & Espaces publics</option>
-                <option value="Adduction d'eau potable (AEP)">Adduction d'eau potable (AEP)</option>
-                <option value="Transport d'hydrocarbures">Transport d'hydrocarbures</option>
-                <option value="Fournitures diverses & Équipements BTP">Fournitures diverses & Équipements BTP</option>
-                <option value="Autre secteur">Autre secteur</option>
+                {PARTNERSHIP_SECTOR_OPTIONS.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -260,6 +486,9 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
                 name="proEmail"
                 placeholder="Email professionnel *"
                 required
+                maxLength={CONTACT_LIMITS.EMAIL_MAX}
+                autoComplete="email"
+                aria-invalid={!!fieldErrors.email}
                 className="input-field"
               />
             </div>
@@ -274,6 +503,10 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
                 name="phone"
                 placeholder="Téléphone de contact *"
                 required
+                minLength={CONTACT_LIMITS.PHONE_MIN}
+                maxLength={CONTACT_LIMITS.PHONE_MAX}
+                autoComplete="tel"
+                aria-invalid={!!fieldErrors.phone}
                 className="input-field"
               />
             </div>
@@ -283,15 +516,21 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
               <div className="input-icon">
                 <Briefcase size={18} />
               </div>
-              <select name="partnershipType" defaultValue="" required className="input-field select-field">
+              <select
+                name="partnershipType"
+                defaultValue=""
+                required
+                aria-invalid={!!fieldErrors.partnershipType}
+                className="input-field select-field"
+              >
                 <option value="" disabled>
                   Type de partenariat visé *
                 </option>
-                <option value="Co-traitance sur marchés BTP">Co-traitance sur marchés BTP</option>
-                <option value="Contrat cadre Fournisseur / Négoce">Contrat cadre Fournisseur / Négoce</option>
-                <option value="Sous-traitance spécialisée">Sous-traitance spécialisée</option>
-                <option value="Partenariat bureau d'études associé">Partenariat bureau d'études associé</option>
-                <option value="Autre alliance stratégique">Autre alliance stratégique</option>
+                {PARTNERSHIP_TYPE_OPTIONS.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -305,6 +544,9 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
                 rows={4}
                 placeholder="Détails de votre proposition de partenariat (capacités, références récentes, zone d'intervention, ambitions communes...)"
                 required
+                minLength={CONTACT_LIMITS.MESSAGE_MIN}
+                maxLength={CONTACT_LIMITS.MESSAGE_MAX}
+                aria-invalid={!!fieldErrors.details}
                 className="input-field textarea-field"
               ></textarea>
             </div>
@@ -314,7 +556,6 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
         {/* ============================================================
             FORMULAIRE 3 : DEMANDE D'EMPLOI
             Champs : nom, email, téléphone, poste, CV (upload), lettre, disponibilité
-            Notification : emploi@fidelesarl.com avec CV en pièce jointe
             ============================================================ */}
         {mode === "career" && (
           <>
@@ -328,6 +569,10 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
                 name="name"
                 placeholder="Votre nom complet *"
                 required
+                minLength={CONTACT_LIMITS.NAME_MIN}
+                maxLength={CONTACT_LIMITS.NAME_MAX}
+                autoComplete="name"
+                aria-invalid={!!fieldErrors.name}
                 className="input-field"
               />
             </div>
@@ -342,6 +587,9 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
                 name="email"
                 placeholder="Adresse e-mail *"
                 required
+                maxLength={CONTACT_LIMITS.EMAIL_MAX}
+                autoComplete="email"
+                aria-invalid={!!fieldErrors.email}
                 className="input-field"
               />
             </div>
@@ -356,6 +604,10 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
                 name="phone"
                 placeholder="Téléphone / WhatsApp *"
                 required
+                minLength={CONTACT_LIMITS.PHONE_MIN}
+                maxLength={CONTACT_LIMITS.PHONE_MAX}
+                autoComplete="tel"
+                aria-invalid={!!fieldErrors.phone}
                 className="input-field"
               />
             </div>
@@ -365,18 +617,21 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
               <div className="input-icon">
                 <Briefcase size={18} />
               </div>
-              <select name="position" defaultValue="" required className="input-field select-field">
+              <select
+                name="position"
+                defaultValue=""
+                required
+                aria-invalid={!!fieldErrors.position}
+                className="input-field select-field"
+              >
                 <option value="" disabled>
                   Poste visé *
                 </option>
-                <option value="Ingénieur Structure / Béton">Ingénieur Structure / Béton</option>
-                <option value="Architecte / Designer BIM">Architecte / Designer BIM</option>
-                <option value="Conducteur de travaux">Conducteur de travaux</option>
-                <option value="Chef de chantier BTP">Chef de chantier BTP</option>
-                <option value="Métreur / Chiffreur">Métreur / Chiffreur</option>
-                <option value="Ingénieur VRD / Fluides">Ingénieur VRD / Fluides</option>
-                <option value="Technicien HSE / Sécurité">Technicien HSE / Sécurité</option>
-                <option value="Candidature spontanée">Candidature spontanée</option>
+                {CAREER_POSITION_OPTIONS.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -385,15 +640,27 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
               <div className="input-icon">
                 <Calendar size={18} />
               </div>
-              <select name="availability" defaultValue="" required className="input-field select-field">
+              <select
+                name="availability"
+                defaultValue=""
+                required
+                aria-invalid={!!fieldErrors.availability}
+                className="input-field select-field"
+              >
                 <option value="" disabled>
                   Votre disponibilité *
                 </option>
-                <option value="Immédiate">Disponible immédiatement</option>
-                <option value="Sous 1 mois">Disponible sous 1 mois (préavis)</option>
-                <option value="Sous 2 mois">Disponible sous 2 mois</option>
-                <option value="Sous 3 mois">Disponible sous 3 mois</option>
-                <option value="À convenir">À convenir selon les projets</option>
+                {CAREER_AVAILABILITY_OPTIONS.map((option) => (
+                  <option key={option} value={option}>
+                    {option === "Immédiate"
+                      ? "Disponible immédiatement"
+                      : option === "Sous 1 mois"
+                        ? "Disponible sous 1 mois (préavis)"
+                        : option === "À convenir"
+                          ? "À convenir selon les projets"
+                          : `Disponible ${option.toLowerCase()}`}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -462,6 +729,9 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
                 rows={3}
                 placeholder="Lettre de motivation ou résumé de vos réalisations marquantes..."
                 required
+                minLength={CONTACT_LIMITS.MESSAGE_MIN}
+                maxLength={CONTACT_LIMITS.MESSAGE_MAX}
+                aria-invalid={!!fieldErrors.coverLetter}
                 className="input-field textarea-field"
               ></textarea>
             </div>
@@ -470,9 +740,18 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
 
         {/* Submit Row */}
         <div className="form-submit-row">
-          <Button variant="accent" type="submit" className="submit-btn" disabled={isSubmitting}>
+          <Button
+            variant="accent"
+            type="submit"
+            className="submit-btn"
+            disabled={isSubmitting}
+            ariaBusy={isSubmitting}
+          >
             {isSubmitting ? (
-              <span>Transmission en cours...</span>
+              <>
+                <Loader2 size={16} className="submit-spinner" />
+                <span>Envoi en cours...</span>
+              </>
             ) : (
               <>
                 <span>
@@ -484,21 +763,58 @@ export const ContactForm: React.FC<ContactFormProps> = ({ mode }) => {
               </>
             )}
           </Button>
-
-
         </div>
       </form>
 
-      {/* Confirmation Visiteur */}
-      {formSuccess && (
-        <div className="form-success-banner" aria-live="polite">
+      {/* Retour Visiteur (Succès / Avertissement / Erreur) */}
+      {feedback && feedback.type === "success" && (
+        <div className="form-success-banner" role="status" aria-live="polite">
           <CheckCircle2 size={24} className="success-icon" />
           <div className="success-banner-body">
             <div className="success-header-row">
-              <strong>{formSuccess.title}</strong>
-              <span className="success-email-tag">Destinataire : {formSuccess.targetEmail}</span>
+              <strong>{feedback.title}</strong>
+              {feedback.referenceId && (
+                <span className="success-email-tag">Réf. {feedback.referenceId}</span>
+              )}
             </div>
-            <p>{formSuccess.description}</p>
+            <p>{feedback.description}</p>
+          </div>
+        </div>
+      )}
+
+      {feedback && feedback.type === "warning" && (
+        <div className="form-warning-banner" role="alert" aria-live="assertive">
+          <AlertTriangle size={24} className="warning-icon" />
+          <div className="success-banner-body">
+            <div className="success-header-row">
+              <strong>{feedback.title}</strong>
+              {feedback.referenceId && (
+                <span className="warning-ref-tag">Réf. {feedback.referenceId}</span>
+              )}
+            </div>
+            <p>{feedback.description}</p>
+          </div>
+        </div>
+      )}
+
+      {feedback && feedback.type === "error" && (
+        <div className="form-error-banner" role="alert" aria-live="assertive">
+          <AlertCircle size={24} className="error-icon" />
+          <div className="success-banner-body">
+            <div className="success-header-row">
+              <strong>{feedback.title}</strong>
+              {feedback.referenceId && (
+                <span className="error-ref-tag">Réf. {feedback.referenceId}</span>
+              )}
+            </div>
+            <p>{feedback.description}</p>
+            {Object.keys(fieldErrors).length > 0 && (
+              <ul className="form-error-list">
+                {Object.entries(fieldErrors).map(([field, message]) => (
+                  <li key={field}>{message}</li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
       )}
