@@ -9,6 +9,7 @@ interface ButtonProps {
   onClick?: (e: React.MouseEvent<HTMLElement>) => void;
   className?: string;
   ariaLabel?: string;
+  ariaBusy?: boolean;
   disabled?: boolean;
 }
 
@@ -20,6 +21,7 @@ export const Button: React.FC<ButtonProps> = ({
   onClick,
   className = "",
   ariaLabel,
+  ariaBusy,
   disabled = false,
 }) => {
   const variantClassMap = {
@@ -46,6 +48,7 @@ export const Button: React.FC<ButtonProps> = ({
       onClick={onClick}
       className={combinedClasses}
       aria-label={ariaLabel}
+      aria-busy={ariaBusy}
       disabled={disabled}
     >
       {children}
